@@ -405,11 +405,19 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
         return stackTraceBuilder.toString();
     }
 
-    @Override
-    public void setContentType(final String type) {
-        boolean isCommitedDueToSendErrorOrRedirect = this.isCommitted()
+    /**
+     * Returns whether the response was committed by {@code sendError} or
+     * {@code sendRedirect}, that is whether a complete response has already been sent.
+     */
+    boolean isCommittedBySendErrorOrRedirect() {
+        return this.isCommitted()
                 && (CommitReason.SEND_ERROR == this.committedReason
                         || CommitReason.SEND_REDIRECT == this.committedReason);
+    }
+
+    @Override
+    public void setContentType(final String type) {
+        boolean isCommitedDueToSendErrorOrRedirect = isCommittedBySendErrorOrRedirect();
         if (isCommitedDueToSendErrorOrRedirect || !isInclude()) {
             super.setContentType(type);
         } else {
@@ -438,9 +446,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
 
     @Override
     public void setCharacterEncoding(final String charset) {
-        boolean isCommitedDueToSendErrorOrRedirect = this.isCommitted()
-                && (CommitReason.SEND_ERROR == this.committedReason
-                        || CommitReason.SEND_REDIRECT == this.committedReason);
+        boolean isCommitedDueToSendErrorOrRedirect = isCommittedBySendErrorOrRedirect();
         if (isCommitedDueToSendErrorOrRedirect || !isInclude()) {
             super.setCharacterEncoding(charset);
             return;

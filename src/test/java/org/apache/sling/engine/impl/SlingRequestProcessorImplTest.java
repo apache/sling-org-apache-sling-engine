@@ -18,10 +18,12 @@
  */
 package org.apache.sling.engine.impl;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.security.AccessControlException;
 import java.util.Collections;
 
 import jakarta.servlet.Servlet;
@@ -37,6 +39,7 @@ import org.apache.sling.api.SlingServletException;
 import org.apache.sling.api.request.RequestProgressTracker;
 import org.apache.sling.api.resource.Resource;
 import org.apache.sling.api.resource.ResourceMetadata;
+import org.apache.sling.api.resource.ResourceNotFoundException;
 import org.apache.sling.api.resource.ResourceResolver;
 import org.apache.sling.api.servlets.JakartaErrorHandler;
 import org.apache.sling.api.servlets.ServletResolver;
@@ -62,6 +65,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -188,11 +192,55 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsUnwrappedSlingExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsCauseOfSlingExceptionWhenResponseIsCommitted() throws Exception {
         final IllegalStateException cause = new IllegalStateException("failure");
 
         assertSame(
                 cause, assertRethrownWhenCommitted(new SlingException("wrapped", cause), IllegalStateException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsResourceNotFoundExceptionWhenResponseIsCommitted() throws Exception {
+        final ResourceNotFoundException failure = new ResourceNotFoundException("/content/test", "failure");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, ResourceNotFoundException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsFileNotFoundExceptionWhenResponseIsCommitted() throws Exception {
+        final FileNotFoundException failure = new FileNotFoundException("failure");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, FileNotFoundException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsAccessControlExceptionWhenResponseIsCommitted() throws Exception {
+        final AccessControlException failure = new AccessControlException("failure");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, AccessControlException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsSlingParameterParseExceptionWhenResponseIsCommitted() throws Exception {
+        final SlingParameterParseException failure = new SlingParameterParseException("failure", null);
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, SlingParameterParseException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterSendRedirect() throws Exception {
+        final HttpServletResponse httpServletResponse = mockHttpServletResponse(true);
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    ((HttpServletResponse) invocation.getArgument(1)).sendRedirect("/content/other");
+                    throw new IOException("failure");
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(servlet, httpServletResponse);
+
+        verify(httpServletResponse).sendRedirect("/content/other");
     }
 
     @Test
@@ -232,7 +280,10 @@ public class SlingRequestProcessorImplTest {
             final Throwable exceptionToThrow, final HttpServletResponse httpServletResponse) throws Exception {
         final Servlet servlet = mock(Servlet.class);
         doThrow(exceptionToThrow).when(servlet).service(any(ServletRequest.class), any(ServletResponse.class));
+        processRequest(servlet, httpServletResponse);
+    }
 
+    private void processRequest(final Servlet servlet, final HttpServletResponse httpServletResponse) throws Exception {
         final Resource resource = getMockedResource("/content/test");
 
         final ResourceResolver resourceResolver = mock(ResourceResolver.class);

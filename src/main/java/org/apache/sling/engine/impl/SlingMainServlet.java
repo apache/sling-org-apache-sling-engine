@@ -139,8 +139,8 @@ public class SlingMainServlet extends GenericServlet {
                     // The request processing could not report the failure to the client because
                     // the response is already committed. Let the exception reach the servlet
                     // container: it aborts the response instead of completing it normally, which
-                    // tells the client that the response is incomplete. The exception has already
-                    // been logged by the request processing or is logged by the container.
+                    // tells the client that the response is incomplete. The servlet container
+                    // is responsible for logging it.
                     throw t;
                 }
 

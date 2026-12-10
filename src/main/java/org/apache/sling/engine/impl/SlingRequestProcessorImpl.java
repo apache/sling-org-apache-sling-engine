@@ -328,10 +328,12 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
         } catch (final SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException wace) {
             // this is an exception case, log as error
             log.error("Writer has already been closed.", wace);
+            abortIfCommitted(wace, response);
 
         } catch (final ResourceNotFoundException rnfe) {
             // send this exception as a 404 status
             log.debug("service: Resource {} not found", rnfe.getResource());
+            abortIfCommitted(rnfe, response);
             handleError(HttpServletResponse.SC_NOT_FOUND, rnfe.getMessage(), request, response);
 
         } catch (final SlingParameterParseException sppe) {
@@ -339,6 +341,7 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
             // configured limits; the request itself is malformed, not the
             // server, so send this exception as a 400 status
             log.debug("service: Failed parsing request parameters", sppe);
+            abortIfCommitted(sppe, response);
             handleError(HttpServletResponse.SC_BAD_REQUEST, sppe.getMessage(), request, response);
 
         } catch (final SlingException se) {
@@ -355,11 +358,13 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
             log.debug(
                     "service: Authenticated user {} does not have enough rights to executed requested action",
                     request.getRemoteUser());
+            abortIfCommitted(ace, response);
             handleError(HttpServletResponse.SC_FORBIDDEN, null, request, response);
 
         } catch (final FileNotFoundException fnfe) {
             // send this exception as a 404 status
             log.debug("service: File not found: {}", fnfe.getMessage());
+            abortIfCommitted(fnfe, response);
             handleError(HttpServletResponse.SC_NOT_FOUND, fnfe.getMessage(), request, response);
 
         } catch (final IOException ioe) {
@@ -409,14 +414,28 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
         }
 
         log.error("service: Uncaught {}", identifier, throwable);
-        if (response.isCommitted()) {
-            // The status and part of the body have already been sent, so the error can no longer
-            // be reported to the client. Let the exception reach the servlet container: it aborts
-            // the response instead of completing it normally, which tells the client that the
-            // response is incomplete.
-            throw rethrowable(throwable);
-        }
+        abortIfCommitted(throwable, response);
         handleError(throwable, request, response);
+    }
+
+    /**
+     * Rethrows the given throwable if the response is already committed, so that the error
+     * can't be reported to the client anymore. The exception then reaches the servlet
+     * container, which aborts the response instead of completing it normally: this tells the
+     * client that the response is incomplete. A response committed by {@code sendError} or
+     * {@code sendRedirect} is complete and is not aborted.
+     */
+    private void abortIfCommitted(final Throwable throwable, final SlingJakartaHttpServletResponse response)
+            throws IOException {
+        if (!response.isCommitted()) {
+            return;
+        }
+        if (response instanceof SlingJakartaHttpServletResponseImpl
+                && ((SlingJakartaHttpServletResponseImpl) response).isCommittedBySendErrorOrRedirect()) {
+            return;
+        }
+        log.debug("service: Response already committed, aborting it", throwable);
+        throw rethrowable(throwable);
     }
 
     /**
