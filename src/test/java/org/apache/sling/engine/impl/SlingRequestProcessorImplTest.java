@@ -18,18 +18,22 @@
  */
 package org.apache.sling.engine.impl;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.util.Collections;
 
 import jakarta.servlet.Servlet;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.sling.api.SlingException;
 import org.apache.sling.api.SlingJakartaHttpServletRequest;
 import org.apache.sling.api.SlingJakartaHttpServletResponse;
+import org.apache.sling.api.SlingServletException;
 import org.apache.sling.api.request.RequestProgressTracker;
 import org.apache.sling.api.resource.Resource;
 import org.apache.sling.api.resource.ResourceMetadata;
@@ -50,8 +54,12 @@ import org.osgi.framework.Constants;
 import org.osgi.framework.ServiceRegistration;
 
 import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
+import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -144,6 +152,84 @@ public class SlingRequestProcessorImplTest {
 
     private void assertDoProcessRequestMapsExceptionToBadRequest(
             final RuntimeException exceptionToThrow, final String expectedMessageFragment) throws Exception {
+        final HttpServletResponse httpServletResponse = mockHttpServletResponse(false);
+        final StringWriter writer = new StringWriter();
+        when(httpServletResponse.getWriter()).thenReturn(new PrintWriter(writer));
+
+        processRequestWithFailingServlet(exceptionToThrow, httpServletResponse);
+
+        verify(httpServletResponse).setStatus(SC_BAD_REQUEST);
+        writer.flush();
+        assertTrue(writer.toString().contains(expectedMessageFragment));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsIOExceptionWhenResponseIsCommitted() throws Exception {
+        final IOException failure = new IOException("failure");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, IOException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsRuntimeExceptionWhenResponseIsCommitted() throws Exception {
+        final IllegalStateException failure = new IllegalStateException("failure");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, IllegalStateException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsServletExceptionWhenResponseIsCommitted() throws Exception {
+        final ServletException failure = new ServletException("failure");
+
+        assertSame(
+                failure,
+                assertRethrownWhenCommitted(failure, SlingServletException.class)
+                        .getCause());
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsUnwrappedSlingExceptionWhenResponseIsCommitted() throws Exception {
+        final IllegalStateException cause = new IllegalStateException("failure");
+
+        assertSame(
+                cause, assertRethrownWhenCommitted(new SlingException("wrapped", cause), IllegalStateException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRendersErrorWhenResponseIsNotCommitted() throws Exception {
+        final HttpServletResponse httpServletResponse = mockHttpServletResponse(false);
+        when(httpServletResponse.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+
+        processRequestWithFailingServlet(new IOException("failure"), httpServletResponse);
+
+        verify(httpServletResponse).setStatus(SC_INTERNAL_SERVER_ERROR);
+    }
+
+    /**
+     * Once the response is committed, the error can no longer be reported with a status code or an
+     * error page. The exception must reach the servlet container, so that it aborts the response
+     * instead of completing it normally, and the client can detect that the response is incomplete.
+     */
+    private <T extends Throwable> T assertRethrownWhenCommitted(final Throwable failure, final Class<T> expectedType)
+            throws Exception {
+        final HttpServletResponse httpServletResponse = mockHttpServletResponse(true);
+
+        final T thrown =
+                assertThrows(expectedType, () -> processRequestWithFailingServlet(failure, httpServletResponse));
+
+        verify(httpServletResponse, never()).reset();
+        verify(httpServletResponse, never()).setStatus(anyInt());
+        return thrown;
+    }
+
+    private static HttpServletResponse mockHttpServletResponse(final boolean committed) {
+        final HttpServletResponse httpServletResponse = mock(HttpServletResponse.class);
+        when(httpServletResponse.isCommitted()).thenReturn(committed);
+        return httpServletResponse;
+    }
+
+    private void processRequestWithFailingServlet(
+            final Throwable exceptionToThrow, final HttpServletResponse httpServletResponse) throws Exception {
         final Servlet servlet = mock(Servlet.class);
         doThrow(exceptionToThrow).when(servlet).service(any(ServletRequest.class), any(ServletResponse.class));
 
@@ -170,15 +256,7 @@ public class SlingRequestProcessorImplTest {
         when(httpServletRequest.getMethod()).thenReturn("GET");
         when(httpServletRequest.getHeader("Accept")).thenReturn("text/html");
 
-        final HttpServletResponse httpServletResponse = mock(HttpServletResponse.class);
-        final StringWriter writer = new StringWriter();
-        when(httpServletResponse.getWriter()).thenReturn(new PrintWriter(writer));
-
         processor.doProcessRequest(httpServletRequest, httpServletResponse, resourceResolver);
-
-        verify(httpServletResponse).setStatus(SC_BAD_REQUEST);
-        writer.flush();
-        assertTrue(writer.toString().contains(expectedMessageFragment));
     }
 
     private static @NotNull Resource getMockedResource(final @NotNull String path) {

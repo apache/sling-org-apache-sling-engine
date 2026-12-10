@@ -254,6 +254,15 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
 
     /**
      * This method is directly called by the Sling main servlet.
+     * <p>
+     * An exception thrown while processing the request is reported through the error handling
+     * infrastructure. If the response is already committed when the exception is thrown, the
+     * error can no longer be reported to the client: in that case the exception is logged and
+     * rethrown, so that the servlet container aborts the response instead of completing it
+     * normally.
+     *
+     * @throws IOException if processing the request fails after the response is committed, or
+     *             if writing the error response fails
      */
     public void doProcessRequest(
             final HttpServletRequest servletRequest,
@@ -400,7 +409,36 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
         }
 
         log.error("service: Uncaught {}", identifier, throwable);
+        if (response.isCommitted()) {
+            // The status and part of the body have already been sent, so the error can no longer
+            // be reported to the client. Let the exception reach the servlet container: it aborts
+            // the response instead of completing it normally, which tells the client that the
+            // response is incomplete.
+            throw rethrowable(throwable);
+        }
         handleError(throwable, request, response);
+    }
+
+    /**
+     * Returns the given throwable in a form that can be thrown from a method declaring only
+     * {@code IOException}: {@code IOException}s, runtime exceptions and errors are returned as they
+     * are, a {@code ServletException} is wrapped in a {@link SlingServletException} and any other
+     * checked exception in a {@link SlingException}.
+     */
+    private static IOException rethrowable(final Throwable throwable) {
+        if (throwable instanceof IOException) {
+            return (IOException) throwable;
+        }
+        if (throwable instanceof RuntimeException) {
+            throw (RuntimeException) throwable;
+        }
+        if (throwable instanceof Error) {
+            throw (Error) throwable;
+        }
+        if (throwable instanceof ServletException) {
+            throw new SlingServletException((ServletException) throwable);
+        }
+        throw new SlingException(throwable.getMessage(), throwable);
     }
     // ---------- SlingRequestProcessor interface
 

@@ -18,15 +18,16 @@
  */
 package org.apache.sling.engine.impl;
 
+import java.io.IOException;
 import java.util.Dictionary;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Map;
 
 import jakarta.servlet.ServletContext;
-import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.sling.engine.impl.helper.ClientAbortException;
 import org.apache.sling.testing.mock.osgi.junit.OsgiContext;
 import org.junit.Before;
 import org.junit.Rule;
@@ -35,6 +36,11 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,6 +54,8 @@ public class SlingMainServletTest {
 
     @Mock
     private HttpServletResponse response;
+
+    private SlingRequestProcessorImpl requestProcessor;
 
     private SlingMainServlet servlet;
 
@@ -64,7 +72,8 @@ public class SlingMainServletTest {
         osgiContext.bundleContext().registerService(ServletContext.class, Mockito.mock(ServletContext.class), props);
 
         // Satisfy mandatory reference to SlingRequestProcessorImpl
-        osgiContext.registerService(SlingRequestProcessorImpl.class, Mockito.mock(SlingRequestProcessorImpl.class));
+        requestProcessor = Mockito.mock(SlingRequestProcessorImpl.class);
+        osgiContext.registerService(SlingRequestProcessorImpl.class, requestProcessor);
 
         // Activate SlingMainServlet with OSGi config
         Map<String, Object> cfg = new HashMap<>();
@@ -74,7 +83,7 @@ public class SlingMainServletTest {
     }
 
     @Test
-    public void testTraceDisabledReturns405AndAllowHeader() throws ServletException {
+    public void testTraceDisabledReturns405AndAllowHeader() throws Exception {
         when(request.getMethod()).thenReturn("TRACE");
         // Act
         servlet.service(request, response);
@@ -82,5 +91,49 @@ public class SlingMainServletTest {
         // Assert
         verify(response, times(1)).setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
         verify(response, times(1)).setHeader("Allow", "GET, HEAD, POST, PUT, DELETE, OPTIONS");
+    }
+
+    @Test
+    public void testExceptionAfterResponseIsCommittedIsPropagated() throws Exception {
+        final IOException failure = new IOException("failure");
+        failRequestProcessing(failure);
+        when(response.isCommitted()).thenReturn(true);
+
+        final IOException thrown = assertThrows(IOException.class, () -> servlet.service(request, response));
+
+        assertSame(failure, thrown);
+    }
+
+    @Test
+    public void testRuntimeExceptionAfterResponseIsCommittedIsPropagated() throws Exception {
+        final IllegalStateException failure = new IllegalStateException("failure");
+        failRequestProcessing(failure);
+        when(response.isCommitted()).thenReturn(true);
+
+        final IllegalStateException thrown =
+                assertThrows(IllegalStateException.class, () -> servlet.service(request, response));
+
+        assertSame(failure, thrown);
+    }
+
+    @Test
+    public void testExceptionBeforeResponseIsCommittedIsNotPropagated() throws Exception {
+        failRequestProcessing(new IOException("failure"));
+        when(response.isCommitted()).thenReturn(false);
+
+        servlet.service(request, response);
+    }
+
+    @Test
+    public void testClientAbortIsNotPropagated() throws Exception {
+        failRequestProcessing(new ClientAbortException(new IOException("connection reset")));
+        when(response.isCommitted()).thenReturn(true);
+
+        servlet.service(request, response);
+    }
+
+    private void failRequestProcessing(final Throwable failure) throws IOException {
+        when(request.getMethod()).thenReturn("GET");
+        doThrow(failure).when(requestProcessor).doProcessRequest(eq(request), eq(response), any());
     }
 }
