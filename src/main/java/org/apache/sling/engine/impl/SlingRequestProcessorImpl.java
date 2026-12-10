@@ -254,6 +254,15 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
 
     /**
      * This method is directly called by the Sling main servlet.
+     * <p>
+     * An exception thrown while processing the request is reported through the error handling
+     * infrastructure. If the response is already committed when the exception is thrown, the
+     * error can no longer be reported to the client: in that case the exception is logged and
+     * rethrown, so that the servlet container aborts the response instead of completing it
+     * normally.
+     *
+     * @throws IOException if processing the request fails after the response is committed, or
+     *             if writing the error response fails
      */
     public void doProcessRequest(
             final HttpServletRequest servletRequest,
@@ -319,10 +328,12 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
         } catch (final SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException wace) {
             // this is an exception case, log as error
             log.error("Writer has already been closed.", wace);
+            abortIfCommitted(wace, response);
 
         } catch (final ResourceNotFoundException rnfe) {
             // send this exception as a 404 status
             log.debug("service: Resource {} not found", rnfe.getResource());
+            abortIfCommitted(rnfe, response);
             handleError(HttpServletResponse.SC_NOT_FOUND, rnfe.getMessage(), request, response);
 
         } catch (final SlingParameterParseException sppe) {
@@ -330,6 +341,7 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
             // configured limits; the request itself is malformed, not the
             // server, so send this exception as a 400 status
             log.debug("service: Failed parsing request parameters", sppe);
+            abortIfCommitted(sppe, response);
             handleError(HttpServletResponse.SC_BAD_REQUEST, sppe.getMessage(), request, response);
 
         } catch (final SlingException se) {
@@ -346,11 +358,13 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
             log.debug(
                     "service: Authenticated user {} does not have enough rights to executed requested action",
                     request.getRemoteUser());
+            abortIfCommitted(ace, response);
             handleError(HttpServletResponse.SC_FORBIDDEN, null, request, response);
 
         } catch (final FileNotFoundException fnfe) {
             // send this exception as a 404 status
             log.debug("service: File not found: {}", fnfe.getMessage());
+            abortIfCommitted(fnfe, response);
             handleError(HttpServletResponse.SC_NOT_FOUND, fnfe.getMessage(), request, response);
 
         } catch (final IOException ioe) {
@@ -400,7 +414,51 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
         }
 
         log.error("service: Uncaught {}", identifier, throwable);
+        abortIfCommitted(throwable, response);
         handleError(throwable, request, response);
+    }
+
+    /**
+     * Rethrows the given throwable if the response is already committed, so that the error
+     * can't be reported to the client anymore. The exception then reaches the servlet
+     * container, which aborts the response instead of completing it normally: this tells the
+     * client that the response is incomplete. A response committed by {@code sendError} or
+     * {@code sendRedirect} is complete and is not aborted.
+     */
+    private void abortIfCommitted(final Throwable throwable, final SlingJakartaHttpServletResponse response)
+            throws IOException {
+        if (!response.isCommitted()) {
+            return;
+        }
+        if (response instanceof SlingJakartaHttpServletResponseImpl
+                && ((SlingJakartaHttpServletResponseImpl) response).isCommittedBySendErrorOrRedirect()) {
+            return;
+        }
+        log.debug("service: Response already committed, aborting it", throwable);
+        throw rethrowable(throwable);
+    }
+
+    /**
+     * Converts the given throwable so that it can be thrown from a method declaring only
+     * {@code IOException}: an {@code IOException} is returned, runtime exceptions and errors are
+     * thrown as they are, a {@code ServletException} is thrown wrapped in a
+     * {@link SlingServletException} and any other checked exception wrapped in a
+     * {@link SlingException}.
+     */
+    private static IOException rethrowable(final Throwable throwable) {
+        if (throwable instanceof IOException) {
+            return (IOException) throwable;
+        }
+        if (throwable instanceof RuntimeException) {
+            throw (RuntimeException) throwable;
+        }
+        if (throwable instanceof Error) {
+            throw (Error) throwable;
+        }
+        if (throwable instanceof ServletException) {
+            throw new SlingServletException((ServletException) throwable);
+        }
+        throw new SlingException(throwable.getMessage(), throwable);
     }
     // ---------- SlingRequestProcessor interface
 

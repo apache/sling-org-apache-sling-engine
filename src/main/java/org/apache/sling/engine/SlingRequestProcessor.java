@@ -57,7 +57,14 @@ public interface SlingRequestProcessor {
      * @throws NullPointerException if either of the parameters is
      *             <code>null</code>
      * @throws IOException if an error occurrs reading from the request input or
-     *             writing the response
+     *             writing the response. If request processing fails after the
+     *             response has been committed, the failure can no longer be
+     *             reported through the response and is thrown instead, so that
+     *             the response can be aborted rather than completed normally:
+     *             as an <code>IOException</code>, unchecked exception or error,
+     *             or wrapped in a <code>SlingException</code>. This does not
+     *             apply if the response was committed by <code>sendError</code>
+     *             or <code>sendRedirect</code>.
      * @since 2.7.0
      */
     void processRequest(HttpServletRequest request, HttpServletResponse response, ResourceResolver resourceResolver)
@@ -80,7 +87,14 @@ public interface SlingRequestProcessor {
      * @throws NullPointerException if either of the parameters is
      *             <code>null</code>
      * @throws IOException if an error occurrs reading from the request input or
-     *             writing the response
+     *             writing the response. If request processing fails after the
+     *             response has been committed, the failure can no longer be
+     *             reported through the response and is thrown instead, so that
+     *             the response can be aborted rather than completed normally:
+     *             as an <code>IOException</code>, unchecked exception or error,
+     *             or wrapped in a <code>SlingException</code>. This does not
+     *             apply if the response was committed by <code>sendError</code>
+     *             or <code>sendRedirect</code>.
      * @throws javax.servlet.ServletException if another servlet related problem occurrs
      * @deprecated Use {@link #processRequest(HttpServletRequest, HttpServletResponse, ResourceResolver)}
      */

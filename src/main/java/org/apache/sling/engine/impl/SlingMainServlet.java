@@ -18,6 +18,7 @@
  */
 package org.apache.sling.engine.impl;
 
+import java.io.IOException;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.Objects;
@@ -97,7 +98,7 @@ public class SlingMainServlet extends GenericServlet {
     // ---------- Servlet API -------------------------------------------------
 
     @Override
-    public void service(ServletRequest req, ServletResponse res) throws ServletException {
+    public void service(ServletRequest req, ServletResponse res) throws IOException, ServletException {
         if (req instanceof HttpServletRequest && res instanceof HttpServletResponse) {
 
             HttpServletRequest request = (HttpServletRequest) req;
@@ -133,6 +134,15 @@ public class SlingMainServlet extends GenericServlet {
                         cae);
 
             } catch (Throwable t) {
+
+                if (res.isCommitted()) {
+                    // The request processing could not report the failure to the client because
+                    // the response is already committed. Let the exception reach the servlet
+                    // container: it aborts the response instead of completing it normally, which
+                    // tells the client that the response is incomplete. The servlet container
+                    // is responsible for logging it.
+                    throw t;
+                }
 
                 // some failure while handling the request, log the issue
                 // and terminate. We do not call error handling here, because
