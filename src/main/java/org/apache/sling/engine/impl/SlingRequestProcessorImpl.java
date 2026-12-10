@@ -420,10 +420,11 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
     }
 
     /**
-     * Returns the given throwable in a form that can be thrown from a method declaring only
-     * {@code IOException}: {@code IOException}s, runtime exceptions and errors are returned as they
-     * are, a {@code ServletException} is wrapped in a {@link SlingServletException} and any other
-     * checked exception in a {@link SlingException}.
+     * Converts the given throwable so that it can be thrown from a method declaring only
+     * {@code IOException}: an {@code IOException} is returned, runtime exceptions and errors are
+     * thrown as they are, a {@code ServletException} is thrown wrapped in a
+     * {@link SlingServletException} and any other checked exception wrapped in a
+     * {@link SlingException}.
      */
     private static IOException rethrowable(final Throwable throwable) {
         if (throwable instanceof IOException) {
