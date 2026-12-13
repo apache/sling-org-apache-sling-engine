@@ -257,9 +257,10 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
      * <p>
      * An exception thrown while processing the request is reported through the error handling
      * infrastructure. If the response is already committed when the exception is thrown, the
-     * error can no longer be reported to the client: in that case the exception is logged and
-     * rethrown, so that the servlet container aborts the response instead of completing it
-     * normally.
+     * error can no longer be reported to the client: in that case the exception is rethrown, so
+     * that an enclosing servlet container can abort the response instead of completing it
+     * normally. This does not apply if the response was committed by a successful
+     * {@code sendError} or {@code sendRedirect}.
      *
      * @throws IOException if processing the request fails after the response is committed, or
      *             if writing the error response fails
@@ -420,21 +421,21 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
 
     /**
      * Rethrows the given throwable if the response is already committed, so that the error
-     * can't be reported to the client anymore. The exception then reaches the servlet
-     * container, which aborts the response instead of completing it normally: this tells the
-     * client that the response is incomplete. A response committed by {@code sendError} or
-     * {@code sendRedirect} is complete and is not aborted.
+     * can't be reported to the client anymore. Propagating the exception allows an enclosing
+     * servlet container to abort the incomplete response; direct callers may handle the exception
+     * themselves. A response committed by a successful {@code sendError} or {@code sendRedirect} is complete
+     * and is not aborted.
      */
     private void abortIfCommitted(final Throwable throwable, final SlingJakartaHttpServletResponse response)
             throws IOException {
         if (!response.isCommitted()) {
             return;
         }
-        if (response instanceof SlingJakartaHttpServletResponseImpl
-                && ((SlingJakartaHttpServletResponseImpl) response).isCommittedBySendErrorOrRedirect()) {
+        if (response instanceof SlingJakartaHttpServletResponseImpl slingResponse
+                && slingResponse.isCompletedBySendErrorOrRedirect()) {
             return;
         }
-        log.debug("service: Response already committed, aborting it", throwable);
+        log.debug("service: Response already committed, propagating exception", throwable);
         throw rethrowable(throwable);
     }
 
@@ -446,17 +447,17 @@ public class SlingRequestProcessorImpl implements SlingRequestProcessor {
      * {@link SlingException}.
      */
     private static IOException rethrowable(final Throwable throwable) {
-        if (throwable instanceof IOException) {
-            return (IOException) throwable;
+        if (throwable instanceof IOException ioException) {
+            return ioException;
         }
-        if (throwable instanceof RuntimeException) {
-            throw (RuntimeException) throwable;
+        if (throwable instanceof RuntimeException runtimeException) {
+            throw runtimeException;
         }
-        if (throwable instanceof Error) {
-            throw (Error) throwable;
+        if (throwable instanceof Error error) {
+            throw error;
         }
-        if (throwable instanceof ServletException) {
-            throw new SlingServletException((ServletException) throwable);
+        if (throwable instanceof ServletException servletException) {
+            throw new SlingServletException(servletException);
         }
         throw new SlingException(throwable.getMessage(), throwable);
     }

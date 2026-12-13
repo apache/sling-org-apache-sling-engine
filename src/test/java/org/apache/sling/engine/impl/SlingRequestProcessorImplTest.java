@@ -25,13 +25,16 @@ import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.security.AccessControlException;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import jakarta.servlet.Filter;
 import jakarta.servlet.Servlet;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletResponseWrapper;
 import org.apache.sling.api.SlingException;
 import org.apache.sling.api.SlingJakartaHttpServletRequest;
 import org.apache.sling.api.SlingJakartaHttpServletResponse;
@@ -46,6 +49,8 @@ import org.apache.sling.api.servlets.ServletResolver;
 import org.apache.sling.engine.impl.filter.FilterHandle;
 import org.apache.sling.engine.impl.filter.ServletFilterManager;
 import org.apache.sling.engine.impl.filter.ServletFilterManager.FilterChainType;
+import org.apache.sling.engine.impl.filter.SlingFilterChainHelper;
+import org.apache.sling.engine.impl.parameters.ParameterSupport;
 import org.apache.sling.engine.impl.parameters.SlingParameterParseException;
 import org.apache.sling.testing.mock.osgi.MockOsgi;
 import org.apache.sling.testing.mock.osgi.junit.OsgiContext;
@@ -53,15 +58,20 @@ import org.jetbrains.annotations.NotNull;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.mockito.stubbing.Answer;
 import org.osgi.framework.Constants;
 import org.osgi.framework.ServiceRegistration;
 
 import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
 import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -228,12 +238,73 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestDoesNotRethrowAfterSendRedirect() throws Exception {
-        final HttpServletResponse httpServletResponse = mockHttpServletResponse(true);
+    public void testDoProcessRequestRendersErrorWhenResponseIsNotCommitted() throws Exception {
+        final HttpServletResponse httpServletResponse = mockHttpServletResponse(false);
+        when(httpServletResponse.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+
+        processRequestWithFailingServlet(new IOException("failure"), httpServletResponse);
+
+        verify(httpServletResponse).setStatus(SC_INTERNAL_SERVER_ERROR);
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWhenSendRedirectIsRejected() throws Exception {
+        assertRejectedRedirectPropagates(response -> response.sendRedirect("/content/other"));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWhenSendRedirectWithStatusIsRejected() throws Exception {
+        assertRejectedRedirectPropagates(response -> response.sendRedirect("/content/other", 302));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWhenSendRedirectWithClearBufferIsRejected() throws Exception {
+        assertRejectedRedirectPropagates(response -> response.sendRedirect("/content/other", true));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWhenSendRedirectWithStatusAndClearBufferIsRejected() throws Exception {
+        assertRejectedRedirectPropagates(response -> response.sendRedirect("/content/other", 302, true));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWhenErrorFilterFailsAfterCommit() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final IOException failure = new IOException("error filter failed after flush");
+        final Filter filter = mock(Filter.class);
+        doAnswer(invocation -> {
+                    final ServletResponse current = invocation.getArgument(1);
+                    current.flushBuffer();
+                    throw failure;
+                })
+                .when(filter)
+                .doFilter(any(), any(), any());
+        final SlingFilterChainHelper errorFilters = new SlingFilterChainHelper();
+        errorFilters.addFilter(filter, null, null, 1, 0, "test", null);
+        when(filterManager.getFilters(FilterChainType.ERROR)).thenReturn(errorFilters.getFilters());
         final Servlet servlet = mock(Servlet.class);
         doAnswer(invocation -> {
-                    ((HttpServletResponse) invocation.getArgument(1)).sendRedirect("/content/other");
-                    throw new IOException("failure");
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    assertFalse(current.isCommitted());
+                    current.sendError(503, "failed error rendering");
+                    return null;
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        assertSame(failure, assertThrows(IOException.class, () -> processRequest(servlet, httpServletResponse)));
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterSendRedirect() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    assertFalse(current.isCommitted());
+                    current.sendRedirect("/content/other");
+                    assertTrue(current.isCommitted());
+                    throw new IOException("failure after successful redirect");
                 })
                 .when(servlet)
                 .service(any(ServletRequest.class), any(ServletResponse.class));
@@ -244,19 +315,394 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRendersErrorWhenResponseIsNotCommitted() throws Exception {
+    public void testDoProcessRequestDoesNotRethrowAfterSendError() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final JakartaErrorHandler handler = registerCommittingErrorHandler();
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    assertFalse(current.isCommitted());
+                    current.sendError(503, "complete error");
+                    assertTrue(current.isCommitted());
+                    throw new IOException("failure after successful sendError");
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(servlet, httpServletResponse);
+
+        verify(handler).handleError(eq(503), eq("complete error"), anyRequest(), anyResponse());
+        verify(httpServletResponse).flushBuffer();
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterNestedSendError() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final JakartaErrorHandler handler = registerCommittingErrorHandler();
+        final Servlet innerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "complete nested error");
+                    assertTrue(current.isCommitted());
+                    return null;
+                })
+                .when(innerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+        final ServletResolver innerResolver = mock(ServletResolver.class);
+        when(innerResolver.resolve(any(SlingJakartaHttpServletRequest.class))).thenReturn(innerServlet);
+        final Servlet outerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final SlingJakartaHttpServletRequest currentRequest = invocation.getArgument(0);
+                    final HttpServletResponse currentResponse = invocation.getArgument(1);
+                    setField(processor, "servletResolver", innerResolver);
+                    processor.processRequest(currentRequest, currentResponse, currentRequest.getResourceResolver());
+                    verify(handler).handleError(eq(503), eq("complete nested error"), anyRequest(), anyResponse());
+                    assertTrue(currentResponse.isCommitted());
+                    throw new IOException("failure after complete nested error");
+                })
+                .when(outerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(outerServlet, httpServletResponse);
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsAfterNestedSendErrorIntoCapturingWrapper() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final JakartaErrorHandler handler = registerCommittingErrorHandler();
+        final IOException failure = new IOException("failure after captured nested error");
+        final Servlet innerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "captured nested error");
+                    assertTrue(current.isCommitted());
+                    return null;
+                })
+                .when(innerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+        final ServletResolver innerResolver = mock(ServletResolver.class);
+        when(innerResolver.resolve(any(SlingJakartaHttpServletRequest.class))).thenReturn(innerServlet);
+        final Servlet outerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final SlingJakartaHttpServletRequest currentRequest = invocation.getArgument(0);
+                    final HttpServletResponse currentResponse = invocation.getArgument(1);
+                    final CapturingResponse capture = new CapturingResponse(currentResponse);
+                    setField(processor, "servletResolver", innerResolver);
+                    processor.processRequest(currentRequest, capture, currentRequest.getResourceResolver());
+                    verify(handler).handleError(eq(503), eq("captured nested error"), anyRequest(), anyResponse());
+                    assertTrue(capture.isCommitted());
+                    assertFalse(currentResponse.isCommitted());
+                    currentResponse.flushBuffer();
+                    throw failure;
+                })
+                .when(outerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        assertSame(failure, assertThrows(IOException.class, () -> processRequest(outerServlet, httpServletResponse)));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsAfterSendErrorIsReset() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        registerBufferingErrorHandler();
+        final IOException failure = new IOException("failure after reset error");
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "reset error");
+                    assertFalse(current.isCommitted());
+                    current.reset();
+                    current.flushBuffer();
+                    throw failure;
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        assertSame(failure, assertThrows(IOException.class, () -> processRequest(servlet, httpServletResponse)));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsAfterNestedSendErrorIsReset() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        registerBufferingErrorHandler();
+        final IOException failure = new IOException("failure after reset nested error");
+        final Servlet innerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "reset nested error");
+                    assertFalse(current.isCommitted());
+                    current.reset();
+                    return null;
+                })
+                .when(innerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+        final ServletResolver innerResolver = mock(ServletResolver.class);
+        when(innerResolver.resolve(any(SlingJakartaHttpServletRequest.class))).thenReturn(innerServlet);
+        final Servlet outerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final SlingJakartaHttpServletRequest currentRequest = invocation.getArgument(0);
+                    final HttpServletResponse currentResponse = invocation.getArgument(1);
+                    setField(processor, "servletResolver", innerResolver);
+                    processor.processRequest(currentRequest, currentResponse, currentRequest.getResourceResolver());
+                    currentResponse.flushBuffer();
+                    throw failure;
+                })
+                .when(outerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        assertSame(failure, assertThrows(IOException.class, () -> processRequest(outerServlet, httpServletResponse)));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsWriterAlreadyClosedExceptionWhenResponseIsCommitted() throws Exception {
+        final SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException failure =
+                new SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException();
+
+        assertSame(
+                failure,
+                assertRethrownWhenCommitted(
+                        failure, SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException.class));
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowWriterAlreadyClosedExceptionWhenResponseIsNotCommitted()
+            throws Exception {
         final HttpServletResponse httpServletResponse = mockHttpServletResponse(false);
-        when(httpServletResponse.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
 
-        processRequestWithFailingServlet(new IOException("failure"), httpServletResponse);
+        processRequestWithFailingServlet(
+                new SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException(), httpServletResponse);
 
-        verify(httpServletResponse).setStatus(SC_INTERNAL_SERVER_ERROR);
+        verify(httpServletResponse, never()).setStatus(anyInt());
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsErrorWhenResponseIsCommitted() throws Exception {
+        final AssertionError failure = new AssertionError("rendering failed");
+
+        assertSame(failure, assertRethrownWhenCommitted(failure, AssertionError.class));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsCheckedCauseOfSlingExceptionWrapped() throws Exception {
+        final Exception cause = new Exception("checked rendering failure");
+        final SlingException wrapper = new SlingException("wrapped", cause);
+
+        assertSame(
+                cause,
+                assertRethrownWhenCommitted(wrapper, SlingException.class).getCause());
+    }
+
+    @Test
+    public void testProcessRequestRethrowsAndRemovesServiceProcessingMarker() throws Exception {
+        assertPublicFailureRestoresMarker(processor::processRequest, null);
+    }
+
+    @Test
+    public void testProcessRequestRethrowsAndRestoresServiceProcessingMarker() throws Exception {
+        assertPublicFailureRestoresMarker(processor::processRequest, "previous");
+    }
+
+    @Test
+    public void testLegacyProcessRequestRethrowsAndRemovesServiceProcessingMarker() throws Exception {
+        assertLegacyFailureRestoresMarker(null);
+    }
+
+    @Test
+    public void testLegacyProcessRequestRethrowsAndRestoresServiceProcessingMarker() throws Exception {
+        assertLegacyFailureRestoresMarker("previous");
+    }
+
+    private void assertLegacyFailureRestoresMarker(final String initialMarker) throws Exception {
+        final IOException failure = new IOException("failure from legacy public processing");
+        final Servlet servlet = mock(Servlet.class);
+        doThrow(failure).when(servlet).service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(servlet, createCommittingResponse(), (request, response, resolver) -> {
+            final javax.servlet.http.HttpServletRequest legacyRequest =
+                    mock(javax.servlet.http.HttpServletRequest.class);
+            final javax.servlet.http.HttpServletResponse legacyResponse =
+                    mock(javax.servlet.http.HttpServletResponse.class);
+            when(legacyRequest.getRequestURI()).thenReturn("/content/test");
+            when(legacyRequest.getRequestURL()).thenReturn(new StringBuffer("http://localhost/content/test"));
+            when(legacyRequest.getContextPath()).thenReturn("");
+            when(legacyRequest.getServletPath()).thenReturn("");
+            when(legacyRequest.getMethod()).thenReturn("GET");
+            when(legacyRequest.getAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING))
+                    .thenReturn(initialMarker);
+            when(legacyResponse.isCommitted()).thenReturn(true);
+            assertSame(
+                    failure,
+                    assertThrows(
+                            IOException.class,
+                            () -> processor.processRequest(legacyRequest, legacyResponse, resolver)));
+            verify(legacyRequest).setAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING, Boolean.TRUE);
+            if (initialMarker == null) {
+                verify(legacyRequest).removeAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING);
+            } else {
+                verify(legacyRequest).setAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING, initialMarker);
+            }
+            verify(legacyResponse, never()).reset();
+            verify(legacyResponse, never()).setStatus(anyInt());
+        });
+    }
+
+    private void assertPublicFailureRestoresMarker(final ProcessorEntry entry, final String initialMarker)
+            throws Exception {
+        final IOException failure = new IOException("failure from public processing");
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final ServletResponse current = invocation.getArgument(1);
+                    current.flushBuffer();
+                    throw failure;
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(servlet, httpServletResponse, (request, response, resolver) -> {
+            when(request.getAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING))
+                    .thenReturn(initialMarker);
+            assertSame(failure, assertThrows(IOException.class, () -> entry.process(request, response, resolver)));
+            verify(request).setAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING, Boolean.TRUE);
+            if (initialMarker == null) {
+                verify(request).removeAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING);
+            } else {
+                verify(request).setAttribute(ParameterSupport.MARKER_IS_SERVICE_PROCESSING, initialMarker);
+            }
+            verify(response, never()).reset();
+            verify(response, never()).setStatus(anyInt());
+        });
+    }
+
+    private void assertRejectedRedirectPropagates(final RedirectOperation redirect) throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    assertFalse(current.isCommitted());
+                    current.flushBuffer();
+                    assertTrue(current.isCommitted());
+                    redirect.send(current);
+                    fail("A redirect after flush must be rejected");
+                    return null;
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        final IllegalStateException thrown =
+                assertThrows(IllegalStateException.class, () -> processRequest(servlet, httpServletResponse));
+
+        assertEquals("redirect after commitment", thrown.getMessage());
+    }
+
+    private JakartaErrorHandler registerCommittingErrorHandler() throws IOException {
+        final JakartaErrorHandler handler = mock(JakartaErrorHandler.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(3);
+                    current.setStatus(invocation.getArgument(0));
+                    current.flushBuffer();
+                    return null;
+                })
+                .when(handler)
+                .handleError(anyInt(), anyString(), anyRequest(), anyResponse());
+        processor.setJakartaErrorHandler(handler, null);
+        return handler;
+    }
+
+    private void registerBufferingErrorHandler() throws IOException {
+        final JakartaErrorHandler handler = mock(JakartaErrorHandler.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(3);
+                    current.setStatus(invocation.getArgument(0));
+                    return null;
+                })
+                .when(handler)
+                .handleError(anyInt(), anyString(), anyRequest(), anyResponse());
+        processor.setJakartaErrorHandler(handler, null);
+    }
+
+    /**
+     * Captures the output and the commit state instead of passing them to the wrapped response,
+     * as a buffering or capturing response wrapper does.
+     */
+    private static class CapturingResponse extends HttpServletResponseWrapper {
+
+        private boolean committed;
+
+        private int status;
+
+        CapturingResponse(final HttpServletResponse response) {
+            super(response);
+        }
+
+        @Override
+        public void setStatus(final int sc) {
+            this.status = sc;
+        }
+
+        @Override
+        public int getStatus() {
+            return this.status;
+        }
+
+        @Override
+        public void flushBuffer() {
+            this.committed = true;
+        }
+
+        @Override
+        public boolean isCommitted() {
+            return this.committed;
+        }
+    }
+
+    private static HttpServletResponse createCommittingResponse() throws IOException {
+        final AtomicBoolean committed = new AtomicBoolean();
+        final HttpServletResponse response = mock(HttpServletResponse.class);
+        when(response.isCommitted()).thenAnswer(invocation -> committed.get());
+        doAnswer(invocation -> {
+                    committed.set(true);
+                    return null;
+                })
+                .when(response)
+                .flushBuffer();
+        doAnswer(invocation -> {
+                    if (committed.get()) {
+                        throw new IllegalStateException("reset after commitment");
+                    }
+                    return null;
+                })
+                .when(response)
+                .reset();
+        final Answer<Void> redirect = invocation -> {
+            if (committed.get()) {
+                throw new IllegalStateException("redirect after commitment");
+            }
+            committed.set(true);
+            return null;
+        };
+        doAnswer(redirect).when(response).sendRedirect(anyString());
+        doAnswer(redirect).when(response).sendRedirect(anyString(), anyInt());
+        doAnswer(redirect).when(response).sendRedirect(anyString(), anyBoolean());
+        doAnswer(redirect).when(response).sendRedirect(anyString(), anyInt(), anyBoolean());
+        return response;
+    }
+
+    @FunctionalInterface
+    private interface RedirectOperation {
+        void send(HttpServletResponse response) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface ProcessorEntry {
+        void process(HttpServletRequest request, HttpServletResponse response, ResourceResolver resolver)
+                throws IOException;
     }
 
     /**
      * Once the response is committed, the error can no longer be reported with a status code or an
-     * error page. The exception must reach the servlet container, so that it aborts the response
-     * instead of completing it normally, and the client can detect that the response is incomplete.
+     * error page. The exception propagates to the caller; an enclosing servlet container may abort
+     * the incomplete response, while direct callers can decide how to handle it.
      */
     private <T extends Throwable> T assertRethrownWhenCommitted(final Throwable failure, final Class<T> expectedType)
             throws Exception {
@@ -284,6 +730,12 @@ public class SlingRequestProcessorImplTest {
     }
 
     private void processRequest(final Servlet servlet, final HttpServletResponse httpServletResponse) throws Exception {
+        processRequest(servlet, httpServletResponse, processor::doProcessRequest);
+    }
+
+    private void processRequest(
+            final Servlet servlet, final HttpServletResponse httpServletResponse, final ProcessorEntry entry)
+            throws Exception {
         final Resource resource = getMockedResource("/content/test");
 
         final ResourceResolver resourceResolver = mock(ResourceResolver.class);
@@ -307,7 +759,7 @@ public class SlingRequestProcessorImplTest {
         when(httpServletRequest.getMethod()).thenReturn("GET");
         when(httpServletRequest.getHeader("Accept")).thenReturn("text/html");
 
-        processor.doProcessRequest(httpServletRequest, httpServletResponse, resourceResolver);
+        entry.process(httpServletRequest, httpServletResponse, resourceResolver);
     }
 
     private static @NotNull Resource getMockedResource(final @NotNull String path) {

@@ -39,6 +39,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.ServletResponse;
 import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletResponse;
@@ -94,6 +95,13 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
     private final boolean firstSlingResponse;
 
     private CommitReason committedReason;
+
+    /**
+     * Whether a {@code sendError} or {@code sendRedirect} call completed successfully, that is
+     * whether a complete response has been produced. Unlike {@link #committedReason}, which is
+     * set before the call is delegated, this is only set once the call returned normally.
+     */
+    private boolean completedBySendErrorOrRedirect;
 
     public SlingJakartaHttpServletResponseImpl(RequestData requestData, HttpServletResponse response) {
         super(response);
@@ -229,12 +237,14 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
                 logHeaderModificationCallOnIncludeForMethod("reset");
             }
             super.reset();
+            this.completedBySendErrorOrRedirect = false;
         } else {
             // ignore if not committed: because we want the exception to be thrown when the
             // response is committed. but we do not want to call reset when the headers
             // should be protected, as this would reset them as well
             if (this.isCommitted()) {
                 super.reset();
+                this.completedBySendErrorOrRedirect = false;
             }
         }
     }
@@ -307,6 +317,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
             logHeaderModificationCallOnIncludeForMethod("sendRedirect");
             this.committedReason = CommitReason.SEND_REDIRECT;
             super.sendRedirect(location);
+            markCompletedBySendErrorOrRedirect();
         }
     }
 
@@ -324,6 +335,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
             logHeaderModificationCallOnIncludeForMethod("sendRedirect()");
             this.committedReason = CommitReason.SEND_REDIRECT;
             super.sendRedirect(location, sc);
+            markCompletedBySendErrorOrRedirect();
         }
     }
 
@@ -337,6 +349,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
             logHeaderModificationCallOnIncludeForMethod("sendRedirect()");
             this.committedReason = CommitReason.SEND_REDIRECT;
             super.sendRedirect(location, clearBuffer);
+            markCompletedBySendErrorOrRedirect();
         }
     }
 
@@ -350,6 +363,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
             logHeaderModificationCallOnIncludeForMethod("sendRedirect()");
             this.committedReason = CommitReason.SEND_REDIRECT;
             super.sendRedirect(location, sc, clearBuffer);
+            markCompletedBySendErrorOrRedirect();
         }
     }
 
@@ -406,18 +420,34 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
     }
 
     /**
-     * Returns whether the response was committed by {@code sendError} or
-     * {@code sendRedirect}, that is whether a complete response has already been sent.
+     * Returns whether the response is committed and a {@code sendError} or {@code sendRedirect}
+     * call completed successfully, that is whether a complete response has already been sent.
      */
-    boolean isCommittedBySendErrorOrRedirect() {
-        return this.isCommitted()
-                && (CommitReason.SEND_ERROR == this.committedReason
-                        || CommitReason.SEND_REDIRECT == this.committedReason);
+    boolean isCompletedBySendErrorOrRedirect() {
+        return this.completedBySendErrorOrRedirect && this.isCommitted();
+    }
+
+    /**
+     * Records that a {@code sendError} or {@code sendRedirect} call completed successfully. The
+     * state is also recorded on the Sling responses this one directly wraps, which belong to outer
+     * {@code processRequest} calls writing to the same output. The propagation stops at the first
+     * wrapped response that is not a Sling response: such a wrapper, for example a buffering or
+     * capturing one, may keep the complete response from reaching the responses it wraps, so a
+     * later failure after they are committed must still be propagated.
+     */
+    private void markCompletedBySendErrorOrRedirect() {
+        ServletResponse current = this;
+        while (current instanceof SlingJakartaHttpServletResponseImpl slingResponse) {
+            slingResponse.completedBySendErrorOrRedirect = true;
+            current = slingResponse.getResponse();
+        }
     }
 
     @Override
     public void setContentType(final String type) {
-        boolean isCommitedDueToSendErrorOrRedirect = isCommittedBySendErrorOrRedirect();
+        boolean isCommitedDueToSendErrorOrRedirect = this.isCommitted()
+                && (CommitReason.SEND_ERROR == this.committedReason
+                        || CommitReason.SEND_REDIRECT == this.committedReason);
         if (isCommitedDueToSendErrorOrRedirect || !isInclude()) {
             super.setContentType(type);
         } else {
@@ -446,7 +476,9 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
 
     @Override
     public void setCharacterEncoding(final String charset) {
-        boolean isCommitedDueToSendErrorOrRedirect = isCommittedBySendErrorOrRedirect();
+        boolean isCommitedDueToSendErrorOrRedirect = this.isCommitted()
+                && (CommitReason.SEND_ERROR == this.committedReason
+                        || CommitReason.SEND_REDIRECT == this.committedReason);
         if (isCommitedDueToSendErrorOrRedirect || !isInclude()) {
             super.setCharacterEncoding(charset);
             return;
@@ -805,6 +837,7 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
 
             final SlingRequestProcessorImpl eh = getRequestData().getSlingRequestProcessor();
             eh.handleError(status, message, requestData.getSlingRequest(), this);
+            markCompletedBySendErrorOrRedirect();
         }
     }
 

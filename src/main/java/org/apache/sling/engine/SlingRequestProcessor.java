@@ -63,8 +63,8 @@ public interface SlingRequestProcessor {
      *             the response can be aborted rather than completed normally:
      *             as an <code>IOException</code>, unchecked exception or error,
      *             or wrapped in a <code>SlingException</code>. This does not
-     *             apply if the response was committed by <code>sendError</code>
-     *             or <code>sendRedirect</code>.
+     *             apply if the response was committed by a successful
+     *             <code>sendError</code> or <code>sendRedirect</code>.
      * @since 2.7.0
      */
     void processRequest(HttpServletRequest request, HttpServletResponse response, ResourceResolver resourceResolver)
@@ -93,8 +93,8 @@ public interface SlingRequestProcessor {
      *             the response can be aborted rather than completed normally:
      *             as an <code>IOException</code>, unchecked exception or error,
      *             or wrapped in a <code>SlingException</code>. This does not
-     *             apply if the response was committed by <code>sendError</code>
-     *             or <code>sendRedirect</code>.
+     *             apply if the response was committed by a successful
+     *             <code>sendError</code> or <code>sendRedirect</code>.
      * @throws javax.servlet.ServletException if another servlet related problem occurrs
      * @deprecated Use {@link #processRequest(HttpServletRequest, HttpServletResponse, ResourceResolver)}
      */
