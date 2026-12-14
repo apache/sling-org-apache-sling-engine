@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.servlet.Filter;
 import jakarta.servlet.Servlet;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -297,21 +298,22 @@ public class SlingRequestProcessorImplTest {
 
     @Test
     public void testDoProcessRequestDoesNotRethrowAfterSendRedirect() throws Exception {
-        final HttpServletResponse httpServletResponse = createCommittingResponse();
-        final Servlet servlet = mock(Servlet.class);
-        doAnswer(invocation -> {
-                    final HttpServletResponse current = invocation.getArgument(1);
-                    assertFalse(current.isCommitted());
-                    current.sendRedirect("/content/other");
-                    assertTrue(current.isCommitted());
-                    throw new IOException("failure after successful redirect");
-                })
-                .when(servlet)
-                .service(any(ServletRequest.class), any(ServletResponse.class));
+        assertCompletedRedirectSuppressesLaterFailure(response -> response.sendRedirect("/content/other"));
+    }
 
-        processRequest(servlet, httpServletResponse);
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterSendRedirectWithStatus() throws Exception {
+        assertCompletedRedirectSuppressesLaterFailure(response -> response.sendRedirect("/content/other", 307));
+    }
 
-        verify(httpServletResponse).sendRedirect("/content/other");
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterSendRedirectWithClearBuffer() throws Exception {
+        assertCompletedRedirectSuppressesLaterFailure(response -> response.sendRedirect("/content/other", true));
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterSendRedirectWithStatusAndClearBuffer() throws Exception {
+        assertCompletedRedirectSuppressesLaterFailure(response -> response.sendRedirect("/content/other", 307, true));
     }
 
     @Test
@@ -359,6 +361,38 @@ public class SlingRequestProcessorImplTest {
                     verify(handler).handleError(eq(503), eq("complete nested error"), anyRequest(), anyResponse());
                     assertTrue(currentResponse.isCommitted());
                     throw new IOException("failure after complete nested error");
+                })
+                .when(outerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(outerServlet, httpServletResponse);
+    }
+
+    @Test
+    public void testDoProcessRequestDoesNotRethrowAfterNestedSendErrorThroughForwardingWrapper() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final JakartaErrorHandler handler = registerCommittingErrorHandler();
+        final Servlet innerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "forwarded nested error");
+                    assertTrue(current.isCommitted());
+                    return null;
+                })
+                .when(innerServlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+        final ServletResolver innerResolver = mock(ServletResolver.class);
+        when(innerResolver.resolve(any(SlingJakartaHttpServletRequest.class))).thenReturn(innerServlet);
+        final Servlet outerServlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final SlingJakartaHttpServletRequest currentRequest = invocation.getArgument(0);
+                    final HttpServletResponse currentResponse = invocation.getArgument(1);
+                    final HttpServletResponseWrapper forwarding = new HttpServletResponseWrapper(currentResponse);
+                    setField(processor, "servletResolver", innerResolver);
+                    processor.processRequest(currentRequest, forwarding, currentRequest.getResourceResolver());
+                    verify(handler).handleError(eq(503), eq("forwarded nested error"), anyRequest(), anyResponse());
+                    assertTrue(currentResponse.isCommitted());
+                    throw new IOException("failure after forwarded nested error");
                 })
                 .when(outerServlet)
                 .service(any(ServletRequest.class), any(ServletResponse.class));
@@ -419,6 +453,32 @@ public class SlingRequestProcessorImplTest {
                 .service(any(ServletRequest.class), any(ServletResponse.class));
 
         assertSame(failure, assertThrows(IOException.class, () -> processRequest(servlet, httpServletResponse)));
+    }
+
+    @Test
+    public void testDoProcessRequestRethrowsAfterBufferedSendErrorIsReplaced() throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final ServletOutputStream output = mock(ServletOutputStream.class);
+        when(httpServletResponse.getOutputStream()).thenReturn(output);
+        registerBufferingErrorHandler();
+        final IOException failure = new IOException("failure after replaced error");
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    current.sendError(503, "buffered error");
+                    assertFalse(current.isCommitted());
+                    current.resetBuffer();
+                    current.getOutputStream().write('x');
+                    current.flushBuffer();
+                    assertTrue(current.isCommitted());
+                    throw failure;
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        assertSame(failure, assertThrows(IOException.class, () -> processRequest(servlet, httpServletResponse)));
+        verify(httpServletResponse).resetBuffer();
+        verify(output).write('x');
     }
 
     @Test
@@ -572,6 +632,28 @@ public class SlingRequestProcessorImplTest {
             verify(response, never()).reset();
             verify(response, never()).setStatus(anyInt());
         });
+    }
+
+    /**
+     * A redirect that completed and committed the response has produced a complete response, so a
+     * failure afterwards is not propagated to the caller.
+     */
+    private void assertCompletedRedirectSuppressesLaterFailure(final RedirectOperation redirect) throws Exception {
+        final HttpServletResponse httpServletResponse = createCommittingResponse();
+        final Servlet servlet = mock(Servlet.class);
+        doAnswer(invocation -> {
+                    final HttpServletResponse current = invocation.getArgument(1);
+                    assertFalse(current.isCommitted());
+                    redirect.send(current);
+                    assertTrue(current.isCommitted());
+                    throw new IOException("failure after successful redirect");
+                })
+                .when(servlet)
+                .service(any(ServletRequest.class), any(ServletResponse.class));
+
+        processRequest(servlet, httpServletResponse);
+
+        redirect.send(verify(httpServletResponse));
     }
 
     private void assertRejectedRedirectPropagates(final RedirectOperation redirect) throws Exception {

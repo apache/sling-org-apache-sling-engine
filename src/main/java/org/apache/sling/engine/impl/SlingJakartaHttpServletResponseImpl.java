@@ -97,9 +97,10 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
     private CommitReason committedReason;
 
     /**
-     * Whether a {@code sendError} or {@code sendRedirect} call completed successfully, that is
-     * whether a complete response has been produced. Unlike {@link #committedReason}, which is
-     * set before the call is delegated, this is only set once the call returned normally.
+     * Whether a {@code sendError} or {@code sendRedirect} call completed successfully and left the
+     * response committed, that is whether a complete response has been produced. Unlike
+     * {@link #committedReason}, which is set before the call is delegated, this is only set once
+     * the call returned normally.
      */
     private boolean completedBySendErrorOrRedirect;
 
@@ -429,17 +430,27 @@ public class SlingJakartaHttpServletResponseImpl extends HttpServletResponseWrap
 
     /**
      * Records that a {@code sendError} or {@code sendRedirect} call completed successfully. The
-     * state is also recorded on the Sling responses this one directly wraps, which belong to outer
-     * {@code processRequest} calls writing to the same output. The propagation stops at the first
-     * wrapped response that is not a Sling response: such a wrapper, for example a buffering or
-     * capturing one, may keep the complete response from reaching the responses it wraps, so a
-     * later failure after they are committed must still be propagated.
+     * state is only recorded on Sling responses that are committed when the call returns: a
+     * response that is still buffered, for example because an error handler did not flush it, may
+     * still be reset and replaced, so a later failure must still be propagated. The state is also
+     * recorded on the Sling responses this one wraps, which belong to outer {@code processRequest}
+     * calls writing to the same output, crossing plain {@link HttpServletResponseWrapper}
+     * instances that forward every call unchanged. The propagation stops at the first other
+     * wrapper: such a wrapper, for example a buffering or capturing one, may keep the complete
+     * response from reaching the responses it wraps, so a later failure after they are committed
+     * must still be propagated.
      */
     private void markCompletedBySendErrorOrRedirect() {
         ServletResponse current = this;
-        while (current instanceof SlingJakartaHttpServletResponseImpl slingResponse) {
-            slingResponse.completedBySendErrorOrRedirect = true;
-            current = slingResponse.getResponse();
+        while (current instanceof HttpServletResponseWrapper wrapper) {
+            if (current instanceof SlingJakartaHttpServletResponseImpl slingResponse) {
+                if (slingResponse.isCommitted()) {
+                    slingResponse.completedBySendErrorOrRedirect = true;
+                }
+            } else if (current.getClass() != HttpServletResponseWrapper.class) {
+                break;
+            }
+            current = wrapper.getResponse();
         }
     }
 
