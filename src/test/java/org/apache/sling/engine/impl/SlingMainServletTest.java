@@ -33,7 +33,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 
 import static org.junit.Assert.assertSame;
@@ -41,6 +40,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,15 +64,15 @@ public class SlingMainServletTest {
         MockitoAnnotations.openMocks(this);
 
         // Provide mandatory ProductInfoProvider reference (mock is sufficient for activation)
-        osgiContext.registerService(ProductInfoProvider.class, Mockito.mock(ProductInfoProvider.class));
+        osgiContext.registerService(ProductInfoProvider.class, mock(ProductInfoProvider.class));
 
         // Provide a ServletContext service with the expected name property to satisfy the target filter
         Dictionary<String, Object> props = new Hashtable<>();
         props.put("name", SlingHttpContext.SERVLET_CONTEXT_NAME);
-        osgiContext.bundleContext().registerService(ServletContext.class, Mockito.mock(ServletContext.class), props);
+        osgiContext.bundleContext().registerService(ServletContext.class, mock(ServletContext.class), props);
 
         // Satisfy mandatory reference to SlingRequestProcessorImpl
-        requestProcessor = Mockito.mock(SlingRequestProcessorImpl.class);
+        requestProcessor = mock(SlingRequestProcessorImpl.class);
         osgiContext.registerService(SlingRequestProcessorImpl.class, requestProcessor);
 
         // Activate SlingMainServlet with OSGi config

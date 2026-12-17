@@ -224,6 +224,9 @@ public class SlingRequestProcessorImplTest {
         assertSame(failure, assertRethrownWhenCommitted(failure, FileNotFoundException.class));
     }
 
+    // SlingRequestProcessorImpl has a dedicated catch (AccessControlException) branch (SLING-319, 403 handling),
+    // so this test must throw exactly that type even though the class is deprecated for removal
+    @SuppressWarnings("removal")
     @Test
     public void testDoProcessRequestRethrowsAccessControlExceptionWhenResponseIsCommitted() throws Exception {
         final AccessControlException failure = new AccessControlException("failure");
@@ -786,8 +789,7 @@ public class SlingRequestProcessorImplTest {
      * error page. The exception propagates to the caller; an enclosing servlet container may abort
      * the incomplete response, while direct callers can decide how to handle it.
      */
-    private <T extends Throwable> T assertRethrownWhenCommitted(final Throwable failure, final Class<T> expectedType)
-            throws Exception {
+    private <T extends Throwable> T assertRethrownWhenCommitted(final Throwable failure, final Class<T> expectedType) {
         final HttpServletResponse httpServletResponse = mockHttpServletResponse(true);
 
         final T thrown =
