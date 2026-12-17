@@ -179,21 +179,21 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsIOExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsIOExceptionWhenResponseIsCommitted() {
         final IOException failure = new IOException("failure");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, IOException.class));
     }
 
     @Test
-    public void testDoProcessRequestRethrowsRuntimeExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsRuntimeExceptionWhenResponseIsCommitted() {
         final IllegalStateException failure = new IllegalStateException("failure");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, IllegalStateException.class));
     }
 
     @Test
-    public void testDoProcessRequestRethrowsServletExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsServletExceptionWhenResponseIsCommitted() {
         final ServletException failure = new ServletException("failure");
 
         assertSame(
@@ -203,7 +203,7 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsCauseOfSlingExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsCauseOfSlingExceptionWhenResponseIsCommitted() {
         final IllegalStateException cause = new IllegalStateException("failure");
 
         assertSame(
@@ -211,31 +211,32 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsResourceNotFoundExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsResourceNotFoundExceptionWhenResponseIsCommitted() {
         final ResourceNotFoundException failure = new ResourceNotFoundException("/content/test", "failure");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, ResourceNotFoundException.class));
     }
 
     @Test
-    public void testDoProcessRequestRethrowsFileNotFoundExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsFileNotFoundExceptionWhenResponseIsCommitted() {
         final FileNotFoundException failure = new FileNotFoundException("failure");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, FileNotFoundException.class));
     }
 
-    // SlingRequestProcessorImpl has a dedicated catch (AccessControlException) branch (SLING-319, 403 handling),
-    // so this test must throw exactly that type even though the class is deprecated for removal
+    // This test intentionally throws AccessControlException: SlingRequestProcessorImpl has a
+    // dedicated catch block for it (SLING-319, 403 handling), which no other exception type covers.
+    // The class is deprecated for removal in the JDK, but the engine must keep catching it for now.
     @SuppressWarnings("removal")
     @Test
-    public void testDoProcessRequestRethrowsAccessControlExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsAccessControlExceptionWhenResponseIsCommitted() {
         final AccessControlException failure = new AccessControlException("failure");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, AccessControlException.class));
     }
 
     @Test
-    public void testDoProcessRequestRethrowsSlingParameterParseExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsSlingParameterParseExceptionWhenResponseIsCommitted() {
         final SlingParameterParseException failure = new SlingParameterParseException("failure", null);
 
         assertSame(failure, assertRethrownWhenCommitted(failure, SlingParameterParseException.class));
@@ -517,7 +518,7 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsWriterAlreadyClosedExceptionWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsWriterAlreadyClosedExceptionWhenResponseIsCommitted() {
         final SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException failure =
                 new SlingJakartaHttpServletResponseImpl.WriterAlreadyClosedException();
 
@@ -539,14 +540,14 @@ public class SlingRequestProcessorImplTest {
     }
 
     @Test
-    public void testDoProcessRequestRethrowsErrorWhenResponseIsCommitted() throws Exception {
+    public void testDoProcessRequestRethrowsErrorWhenResponseIsCommitted() {
         final AssertionError failure = new AssertionError("rendering failed");
 
         assertSame(failure, assertRethrownWhenCommitted(failure, AssertionError.class));
     }
 
     @Test
-    public void testDoProcessRequestRethrowsCheckedCauseOfSlingExceptionWrapped() throws Exception {
+    public void testDoProcessRequestRethrowsCheckedCauseOfSlingExceptionWrapped() {
         final Exception cause = new Exception("checked rendering failure");
         final SlingException wrapper = new SlingException("wrapped", cause);
 
