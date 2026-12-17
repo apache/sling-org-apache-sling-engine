@@ -18,6 +18,7 @@
  */
 package org.apache.sling.engine.impl;
 
+import java.io.IOException;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.Objects;
@@ -97,70 +98,73 @@ public class SlingMainServlet extends GenericServlet {
     // ---------- Servlet API -------------------------------------------------
 
     @Override
-    public void service(ServletRequest req, ServletResponse res) throws ServletException {
-        if (req instanceof HttpServletRequest && res instanceof HttpServletResponse) {
-
-            HttpServletRequest request = (HttpServletRequest) req;
-
-            // set the thread name according to the request
-            String threadName = setThreadName(request);
-
-            final RequestListenerManager localRLM = requestListenerManager;
-            if (localRLM != null) {
-                localRLM.sendEvent(request, SlingJakartaRequestEvent.EventType.EVENT_INIT);
-            }
-
-            ResourceResolver resolver = null;
-            try {
-                if (!allowTrace && "TRACE".equals(request.getMethod())) {
-                    HttpServletResponse response = (HttpServletResponse) res;
-                    response.setStatus(405);
-                    response.setHeader("Allow", "GET, HEAD, POST, PUT, DELETE, OPTIONS");
-                    return;
-                }
-
-                // get ResourceResolver (set by AuthenticationSupport)
-                Object resolverObject = request.getAttribute(AuthenticationSupport.REQUEST_ATTRIBUTE_RESOLVER);
-                resolver = (resolverObject instanceof ResourceResolver) ? (ResourceResolver) resolverObject : null;
-
-                // real request handling for HTTP requests
-                // we don't check for null of requestProcessorImpl as we would throw an exception anyway in that case
-                requestProcessorImpl.doProcessRequest(request, (HttpServletResponse) res, resolver);
-
-            } catch (ClientAbortException cae) {
-                log.debug(
-                        "service: ClientAbortException, probable cause is client aborted request or network problem",
-                        cae);
-
-            } catch (Throwable t) {
-
-                // some failure while handling the request, log the issue
-                // and terminate. We do not call error handling here, because
-                // we assume the real request handling would have done this.
-                // So here we just log
-
-                log.error("service: Uncaught Problem handling the request", t);
-
-            } finally {
-
-                // close the resource resolver (not relying on servlet request
-                // listener to do this for now; see SLING-1270)
-                if (resolver != null) {
-                    resolver.close();
-                }
-
-                if (localRLM != null) {
-                    localRLM.sendEvent(request, SlingJakartaRequestEvent.EventType.EVENT_DESTROY);
-                }
-
-                // reset the thread name
-                if (threadName != null) {
-                    Thread.currentThread().setName(threadName);
-                }
-            }
-
-        } else {
+    public void service(ServletRequest req, ServletResponse res) throws IOException, ServletException {
+        if (!(req instanceof HttpServletRequest request) || !(res instanceof HttpServletResponse)) {
             throw new ServletException("Apache Sling must be run in an HTTP servlet environment.");
+        }
+
+        // set the thread name according to the request
+        String threadName = setThreadName(request);
+
+        final RequestListenerManager localRLM = requestListenerManager;
+        if (localRLM != null) {
+            localRLM.sendEvent(request, SlingJakartaRequestEvent.EventType.EVENT_INIT);
+        }
+
+        ResourceResolver resolver = null;
+        try {
+            if (!allowTrace && "TRACE".equals(request.getMethod())) {
+                HttpServletResponse response = (HttpServletResponse) res;
+                response.setStatus(405);
+                response.setHeader("Allow", "GET, HEAD, POST, PUT, DELETE, OPTIONS");
+                return;
+            }
+
+            // get ResourceResolver (set by AuthenticationSupport)
+            Object resolverObject = request.getAttribute(AuthenticationSupport.REQUEST_ATTRIBUTE_RESOLVER);
+            resolver = (resolverObject instanceof ResourceResolver) ? (ResourceResolver) resolverObject : null;
+
+            // real request handling for HTTP requests
+            // we don't check for null of requestProcessorImpl as we would throw an exception anyway in that case
+            requestProcessorImpl.doProcessRequest(request, (HttpServletResponse) res, resolver);
+
+        } catch (ClientAbortException cae) {
+            log.debug(
+                    "service: ClientAbortException, probable cause is client aborted request or network problem", cae);
+
+        } catch (Throwable t) {
+            if (res.isCommitted()) {
+                // The request processing could not report the failure to the client because
+                // the response is already committed. Let the exception reach the servlet
+                // container, so that it can abort the response instead of completing it
+                // normally, which tells the client that the response is incomplete. The servlet
+                // container is responsible for logging it.
+                throw t;
+            }
+
+            // some failure while handling the request, log the issue
+            // and terminate. We do not call error handling here, because
+            // we assume the real request handling would have done this.
+            // So here we just log
+
+            log.error("service: Uncaught Problem handling the request", t);
+
+        } finally {
+
+            // close the resource resolver (not relying on servlet request
+            // listener to do this for now; see SLING-1270)
+            if (resolver != null) {
+                resolver.close();
+            }
+
+            if (localRLM != null) {
+                localRLM.sendEvent(request, SlingJakartaRequestEvent.EventType.EVENT_DESTROY);
+            }
+
+            // reset the thread name
+            if (threadName != null) {
+                Thread.currentThread().setName(threadName);
+            }
         }
     }
 
