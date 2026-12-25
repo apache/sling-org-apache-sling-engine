@@ -22,6 +22,7 @@ import javax.management.ObjectName;
 
 import java.util.Dictionary;
 import java.util.Hashtable;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -318,7 +319,7 @@ public class ServletFilterManager {
 
         boolean used = false;
         for (String scope : scopes) {
-            scope = scope.toUpperCase();
+            scope = scope.toUpperCase(Locale.ROOT);
             try {
                 FilterChainType type = FilterChainType.valueOf(scope.toString());
                 getFilterChain(type)
